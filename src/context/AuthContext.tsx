@@ -1,7 +1,7 @@
-import React, {createContext, useCallback, useContext, useEffect, useState} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useMemo, useState} from 'react';
 import type {User} from '@supabase/supabase-js';
 import {isSupabaseConfigured, supabase} from '../lib/supabase';
-import type {Profile} from '../types/database';
+import type {ActiveRoleMode, Profile} from '../types/database';
 
 export type AuthStatus =
   | 'unconfigured'
@@ -21,6 +21,10 @@ interface AuthContextValue {
   status: AuthStatus;
   user: User | null;
   profile: Profile | null;
+  rawProfile: Profile | null;
+  activeRoleMode: ActiveRoleMode;
+  hasExtraPamongRole: boolean;
+  switchingRole: boolean;
   desaName: string | null;
   kelompokName: string | null;
   unauthorizedReason: string | null;
@@ -29,6 +33,7 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  switchRoleMode: (mode: ActiveRoleMode) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -38,7 +43,8 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     isSupabaseConfigured ? 'loading' : 'unconfigured',
   );
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [rawProfile, setRawProfile] = useState<Profile | null>(null);
+  const [switchingRole, setSwitchingRole] = useState(false);
   const [desaName, setDesaName] = useState<string | null>(null);
   const [kelompokName, setKelompokName] = useState<string | null>(null);
   const [unauthorizedReason, setUnauthorizedReason] = useState<string | null>(null);
@@ -81,7 +87,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
 
       if (!sessionUser) {
         setUser(null);
-        setProfile(null);
+        setRawProfile(null);
         setDesaName(null);
         setKelompokName(null);
         setUnauthorizedReason(null);
@@ -101,7 +107,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
 
         const result = data as SyncProfileRpcResult | null;
         if (!result || !result.authorized || !result.profile) {
-          setProfile(null);
+          setRawProfile(null);
           setDesaName(null);
           setKelompokName(null);
           setUnauthorizedReason(result?.reason ?? 'not_whitelisted');
@@ -110,7 +116,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
           return;
         }
 
-        setProfile(result.profile);
+        setRawProfile(result.profile);
         await resolveScopeNames(result.profile);
         setUnauthorizedReason(null);
         setUnauthorizedEmail(null);
@@ -133,10 +139,19 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
 
     let mounted = true;
 
-    supabase.auth.getSession().then(({data}) => {
-      if (!mounted) return;
-      void syncProfile(data.session?.user ?? null);
-    });
+    supabase.auth
+      .getSession()
+      .then(({data}) => {
+        if (!mounted) return;
+        void syncProfile(data.session?.user ?? null);
+      })
+      .catch((err: unknown) => {
+        if (!mounted) return;
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Gagal memeriksa sesi login.',
+        );
+        setStatus('unauthenticated');
+      });
 
     const {data: listener} = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
@@ -166,8 +181,11 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
   const signOut = useCallback(async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
     setUser(null);
-    setProfile(null);
+    setRawProfile(null);
     setDesaName(null);
     setKelompokName(null);
     setUnauthorizedReason(null);
@@ -181,12 +199,61 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     await syncProfile(data.user ?? null);
   }, [syncProfile]);
 
+  const hasExtraPamongRole = Boolean(
+    rawProfile &&
+      rawProfile.extra_pamong_scope &&
+      rawProfile.role !== 'pamong' &&
+      rawProfile.role !== 'super_admin',
+  );
+
+  const activeRoleMode: ActiveRoleMode =
+    hasExtraPamongRole && rawProfile?.active_role_mode === 'pamong' ? 'pamong' : 'primary';
+
+  const profile = useMemo<Profile | null>(() => {
+    if (!rawProfile) return null;
+    if (activeRoleMode === 'pamong' && rawProfile.extra_pamong_scope) {
+      return {
+        ...rawProfile,
+        role: 'pamong',
+        scope_level: rawProfile.extra_pamong_scope,
+      };
+    }
+    return rawProfile;
+  }, [rawProfile, activeRoleMode]);
+
+  const switchRoleMode = useCallback(
+    async (mode: ActiveRoleMode) => {
+      if (!supabase || !rawProfile || !hasExtraPamongRole || switchingRole) return;
+      if (mode === activeRoleMode) return;
+      setSwitchingRole(true);
+      setErrorMessage(null);
+      try {
+        const {data, error} = await supabase.rpc('switch_my_role_mode', {p_mode: mode});
+        if (error) throw error;
+        if (data) {
+          setRawProfile(data as Profile);
+        }
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Gagal berpindah peran akun.',
+        );
+      } finally {
+        setSwitchingRole(false);
+      }
+    },
+    [rawProfile, hasExtraPamongRole, activeRoleMode, switchingRole],
+  );
+
   return (
     <AuthContext.Provider
       value={{
         status,
         user,
         profile,
+        rawProfile,
+        activeRoleMode,
+        hasExtraPamongRole,
+        switchingRole,
         desaName,
         kelompokName,
         unauthorizedReason,
@@ -195,6 +262,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
         signInWithGoogle,
         signOut,
         refreshProfile,
+        switchRoleMode,
       }}
     >
       {children}

@@ -5,47 +5,98 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{outcome: 'accepted' | 'dismissed'; platform: string}>;
 }
 
+type PromptListener = (prompt: BeforeInstallPromptEvent | null) => void;
+type InstalledListener = (installed: boolean) => void;
+
+let cachedPrompt: BeforeInstallPromptEvent | null = null;
+let cachedInstalled = false;
+const promptListeners = new Set<PromptListener>();
+const installedListeners = new Set<InstalledListener>();
+
+function checkStandaloneMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as {standalone?: boolean}).standalone === true
+  );
+}
+
+if (typeof window !== 'undefined') {
+  cachedInstalled = checkStandaloneMode();
+
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    cachedPrompt = e as BeforeInstallPromptEvent;
+    promptListeners.forEach((fn) => fn(cachedPrompt));
+  });
+
+  window.addEventListener('appinstalled', () => {
+    cachedInstalled = true;
+    cachedPrompt = null;
+    installedListeners.forEach((fn) => fn(true));
+    promptListeners.forEach((fn) => fn(null));
+  });
+}
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
+    () => cachedPrompt,
+  );
+  const [isInstalled, setIsInstalled] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? checkStandaloneMode() || cachedInstalled : false,
+  );
   const [isIOS, setIsIOS] = useState(false);
+  const [isInIframe, setIsInIframe] = useState(false);
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as {standalone?: boolean}).standalone === true;
-    setIsInstalled(isStandalone);
+    setIsInstalled(checkStandaloneMode() || cachedInstalled);
+    setDeferredPrompt(cachedPrompt);
 
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+    const ua = window.navigator.userAgent.toLowerCase();
+    const isAppleTouch =
+      /iphone|ipad|ipod/.test(ua) ||
+      (/macintosh/.test(ua) && window.navigator.maxTouchPoints > 1);
+    setIsIOS(isAppleTouch);
 
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    try {
+      setIsInIframe(window.self !== window.top);
+    } catch {
+      setIsInIframe(true);
+    }
+
+    const mediaQuery = window.matchMedia('(display-mode: standalone)');
+    const handleMediaChange = (ev: MediaQueryListEvent) => {
+      if (ev.matches) {
+        cachedInstalled = true;
+        setIsInstalled(true);
+      }
     };
 
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
+    promptListeners.add(setDeferredPrompt);
+    installedListeners.add(setIsInstalled);
+    mediaQuery.addEventListener?.('change', handleMediaChange);
 
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
+      promptListeners.delete(setDeferredPrompt);
+      installedListeners.delete(setIsInstalled);
+      mediaQuery.removeEventListener?.('change', handleMediaChange);
     };
   }, []);
 
   const install = async () => {
     if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const {outcome} = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
+    try {
+      await deferredPrompt.prompt();
+      const {outcome} = await deferredPrompt.userChoice;
+      if (outcome === 'accepted') {
+        cachedInstalled = true;
+        cachedPrompt = null;
+        setIsInstalled(true);
+        setDeferredPrompt(null);
+        return true;
+      }
+    } catch {
+      return false;
     }
     return false;
   };
@@ -54,6 +105,7 @@ export function usePWAInstall() {
     isInstallable: !!deferredPrompt,
     isInstalled,
     isIOS,
+    isInIframe,
     install,
   };
 }

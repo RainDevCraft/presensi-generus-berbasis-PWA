@@ -1,4 +1,13 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
 
 @layer base {
   body {
@@ -16,8 +25,15 @@
 }
 
 @media print {
+  html,
+  body {
+    background: #ffffff;
+    color: #0f172a;
+    color-scheme: light;
+  }
   aside,
   header,
+  footer,
   nav {
     display: none !important;
   }

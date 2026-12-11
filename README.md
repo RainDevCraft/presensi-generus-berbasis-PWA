@@ -22,17 +22,18 @@ Dirancang khusus agar berjalan 100% pada layanan *free-tier* (React + Vite PWA +
   - `admin_kelompok` — mengelola generus Kelompoknya sendiri, menyelenggarakan acara Kelompok, serta melihat hasil anggotanya pada acara Desa/Daerah (*read-only*). Tidak dapat membuat akun `pamong`.
   - `pamong` — petugas lapangan untuk acara aktif (Mode Scanner HP 1 & Mode Monitor HP 2).
 
-### 3. Manajemen Generus, Import Excel & Kartu QR Massal
-- Data peserta (*generus*) ringkas: nama lengkap, jenis kelamin (`L`/`P`), Desa, Kelompok, dan `qr_token` unik permanen.
-- **Import Excel (`.xlsx`)**: tersedia template bawaan lengkap dengan sheet `Referensi Wilayah` dan validasi cakupan wilayah otomatis sesuai peran admin.
-- **Kartu QR Permanen**: berlaku lintas tingkatan acara (Kelompok, Desa, Daerah) dan otomatis ditolak apabila peserta berada di luar cakupan acara tersebut.
+### 3. Manajemen Generus, Pembagian Kelas, Import Excel & Kartu QR Massal
+- Data peserta (*generus*): nama lengkap, jenis kelamin (`L`/`P`), **Kelas (`Pra-Remaja`, `Remaja`, `Muda-Mudi`)**, Desa, Kelompok, dan `qr_token` unik permanen.
+- Dilengkapi statistik ringkas otomatis (**Total, Putra `L`, Putri `P`, serta jumlah per kelas**) dan fitur **Ubah Kelas Massal** untuk kenaikan jenjang tahunan.
+- **Import Excel (`.xlsx`)**: tersedia template bawaan lengkap dengan sheet `Referensi Wilayah`, kolom kelas, dan validasi cakupan wilayah otomatis sesuai peran admin.
+- **Kartu QR Permanen**: berlaku lintas tingkatan acara (Kelompok, Desa, Daerah) dan otomatis ditolak apabila peserta berada di luar cakupan wilayah maupun di luar target kelas acara tersebut.
 - **Ekspor Kartu QR**: unduh kartu PNG satuan, cetak layout grid A4 langsung dari browser, atau ekspor massal dalam **1 file ZIP** yang otomatis dikelompokkan berdasarkan folder `Desa/Kelompok/Nama.png`.
 
-### 4. Presensi Acara 2 Perangkat (*Real-time*) & Audit Trail
-- Saat acara dibuka (`open`), sistem otomatis mengisi daftar target peserta aktif dalam cakupan penyelenggara dengan status awal `belum_hadir`.
+### 4. Presensi Acara 2 Perangkat (*Real-time*), Target Kelas & Audit Trail
+- Saat acara dibuka (`open`), penyelenggara dapat mencentang **Target Kelas** (`Pra-Remaja`, `Remaja`, dan/atau `Muda-Mudi`), dan sistem otomatis mengisi daftar peserta aktif yang sesuai ke `belum_hadir`.
 - **HP 1 (Mode Scanner QR)**: pemindaian kamera via `html5-qrcode` disertai umpan balik suara/visual cepat serta dukungan input manual Hadir/Izin.
 - **HP 2 (Mode Monitor Real-time)**: memantau pembaruan kehadiran secara instan melalui *Supabase Realtime* tanpa perlu memuat ulang halaman.
-- **Tutup Acara Otomatis**: menutup acara (`closed`) akan mengubah seluruh status `belum_hadir` menjadi `alfa` secara atomik dan mencatatnya di `attendance_logs`.
+- **Tutup & Hapus Acara**: menutup acara (`closed`) otomatis mengubah seluruh status `belum_hadir` menjadi `alfa` dan mencatatnya di `attendance_logs`. Penyelenggara atau `super_admin` juga dapat menghapus acara lama setelah ekspor PDF untuk menjaga kapasitas database.
 - **Koreksi Pasca-Penutupan**: hanya penyelenggara acara terkait atau `super_admin` yang dapat mengoreksi status setelah acara ditutup, dengan wajib menyertakan alasan koreksi di Audit Log.
 
 ### 5. Rekapitulasi & Ekspor PDF per Acara

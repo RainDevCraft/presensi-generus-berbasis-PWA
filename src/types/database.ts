@@ -7,6 +7,16 @@ export type UserRole =
 
 export type ScopeLevel = 'daerah' | 'desa' | 'kelompok';
 
+export type GenerusClass = 'pra_remaja' | 'remaja' | 'muda_mudi';
+
+export const ALL_GENERUS_CLASSES: GenerusClass[] = ['pra_remaja', 'remaja', 'muda_mudi'];
+
+export const CLASS_LABELS: Record<GenerusClass, string> = {
+  pra_remaja: 'Pra-Remaja',
+  remaja: 'Remaja',
+  muda_mudi: 'Muda-Mudi',
+};
+
 export type AttendanceStatus = 'belum_hadir' | 'hadir' | 'izin' | 'alfa';
 
 export type AttendanceMethod =
@@ -31,6 +41,10 @@ export interface Kelompok {
   created_at: string;
 }
 
+export type PamongExtraScope = 'daerah' | 'desa';
+
+export type ActiveRoleMode = 'primary' | 'pamong';
+
 export interface UserWhitelist {
   id: string;
   email: string;
@@ -39,6 +53,7 @@ export interface UserWhitelist {
   scope_level: ScopeLevel;
   desa_id: string | null;
   kelompok_id: string | null;
+  extra_pamong_scope?: PamongExtraScope | null;
   is_active: boolean;
   created_by: string | null;
   created_at: string;
@@ -53,6 +68,8 @@ export interface Profile {
   scope_level: ScopeLevel;
   desa_id: string | null;
   kelompok_id: string | null;
+  extra_pamong_scope?: PamongExtraScope | null;
+  active_role_mode?: ActiveRoleMode;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -62,6 +79,7 @@ export interface Generus {
   id: string;
   full_name: string;
   gender: 'L' | 'P';
+  class_level: GenerusClass;
   desa_id: string;
   kelompok_id: string;
   qr_token: string;
@@ -77,6 +95,7 @@ export interface EventItem {
   level: ScopeLevel;
   desa_id: string | null;
   kelompok_id: string | null;
+  target_classes: GenerusClass[];
   event_date: string;
   status: EventStatus;
   created_by: string | null;

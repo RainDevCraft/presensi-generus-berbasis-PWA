@@ -1,9 +1,11 @@
 import QRCode from 'qrcode';
+import {CLASS_LABELS, type GenerusClass} from '../types/database';
 import {createZipBlob, type ZipEntry} from './zipBuilder';
 
 export interface QRCardPayload {
   fullName: string;
   gender: 'L' | 'P';
+  classLevel: GenerusClass;
   desaName: string;
   kelompokName: string;
   qrToken: string;
@@ -70,9 +72,14 @@ export async function renderQRCardPNGBlob(payload: QRCardPayload): Promise<Blob>
   ctx.fillText(payload.fullName.trim(), canvas.width / 2, 608, maxWidth);
 
   ctx.fillStyle = '#475569';
-  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-  const genderLabel = payload.gender === 'L' ? 'Putra (L)' : 'Putri (P)';
-  ctx.fillText(`${genderLabel} · ${payload.kelompokName}`, canvas.width / 2, 652, maxWidth);
+  ctx.font = '500 21px "Plus Jakarta Sans", sans-serif';
+  const classLabel = CLASS_LABELS[payload.classLevel] ?? 'Muda-Mudi';
+  ctx.fillText(
+    `${payload.gender} · ${classLabel} · ${payload.kelompokName}`,
+    canvas.width / 2,
+    652,
+    maxWidth,
+  );
   ctx.fillText(`Desa ${payload.desaName}`, canvas.width / 2, 686, maxWidth);
 
   ctx.strokeStyle = '#E2E8F0';

@@ -1,75 +1,179 @@
-import type {
-  Attendance,
-  AttendanceLog,
-  Desa,
-  EventItem,
-  Generus,
-  Kelompok,
+import {
+  ALL_GENERUS_CLASSES,
+  CLASS_LABELS,
+  type Attendance,
+  type AttendanceLog,
+  type Desa,
+  type EventItem,
+  type Generus,
+  type GenerusClass,
+  type Kelompok,
 } from '../types/database';
 import {
   ACTION_TYPE_LABELS,
   ATTENDANCE_STATUS_LABELS,
+  formatTargetClassesLabel,
   getEventScopeLabel,
   getRegionLookup,
 } from './attendancePermissions';
 
 export interface AttendanceReportRow extends Attendance {
-  generus: Pick<Generus, 'id' | 'full_name' | 'gender' | 'qr_token'> | null;
+  generus: Pick<Generus, 'id' | 'full_name' | 'gender' | 'class_level' | 'qr_token'> | null;
 }
 
-export interface RegionBreakdownRow {
-  regionLabel: string;
+export interface AttendanceSummaryStats {
   total: number;
   hadir: number;
   izin: number;
   alfa: number;
   belumHadir: number;
-  percentage: number;
+  pctHadir: number;
+  pctIzin: number;
+  pctAlfa: number;
 }
 
-export function buildRegionBreakdown(
+export interface ClassBreakdownRow extends AttendanceSummaryStats {
+  classLevel: GenerusClass;
+  classLabel: string;
+}
+
+export interface KelompokReportGroup {
+  kelompokId: string;
+  kelompokName: string;
+  desaId: string;
+  desaName: string;
+  summary: AttendanceSummaryStats;
+  classBreakdown: ClassBreakdownRow[];
+  rows: AttendanceReportRow[];
+}
+
+export interface DesaReportGroup {
+  desaId: string;
+  desaName: string;
+  summary: AttendanceSummaryStats;
+  classBreakdown: ClassBreakdownRow[];
+  kelompokGroups: KelompokReportGroup[];
+}
+
+export interface HierarchicalReportData {
+  overallSummary: AttendanceSummaryStats;
+  overallClassBreakdown: ClassBreakdownRow[];
+  desaGroups: DesaReportGroup[];
+}
+
+export function computeSummaryStats(rows: AttendanceReportRow[]): AttendanceSummaryStats {
+  const total = rows.length;
+  let hadir = 0;
+  let izin = 0;
+  let alfa = 0;
+  let belumHadir = 0;
+
+  for (const r of rows) {
+    if (r.status === 'hadir') hadir += 1;
+    else if (r.status === 'izin') izin += 1;
+    else if (r.status === 'alfa') alfa += 1;
+    else belumHadir += 1;
+  }
+
+  return {
+    total,
+    hadir,
+    izin,
+    alfa,
+    belumHadir,
+    pctHadir: total > 0 ? Math.round((hadir / total) * 100) : 0,
+    pctIzin: total > 0 ? Math.round((izin / total) * 100) : 0,
+    pctAlfa: total > 0 ? Math.round((alfa / total) * 100) : 0,
+  };
+}
+
+export function buildClassBreakdown(
+  rows: AttendanceReportRow[],
+  targetClasses?: GenerusClass[] | null,
+): ClassBreakdownRow[] {
+  const presentClasses = new Set<GenerusClass>();
+  if (targetClasses && targetClasses.length > 0) {
+    for (const c of targetClasses) presentClasses.add(c);
+  } else {
+    for (const c of ALL_GENERUS_CLASSES) presentClasses.add(c);
+  }
+  for (const r of rows) {
+    presentClasses.add(r.generus?.class_level ?? 'muda_mudi');
+  }
+
+  const ordered = ALL_GENERUS_CLASSES.filter((c) => presentClasses.has(c));
+
+  return ordered.map((cls) => {
+    const classRows = rows.filter(
+      (r) => (r.generus?.class_level ?? 'muda_mudi') === cls,
+    );
+    return {
+      classLevel: cls,
+      classLabel: CLASS_LABELS[cls],
+      ...computeSummaryStats(classRows),
+    };
+  });
+}
+
+export function buildHierarchicalReportData(
   attendances: AttendanceReportRow[],
   desas: Desa[],
   kelompoks: Kelompok[],
-  groupBy: 'desa' | 'kelompok',
-): RegionBreakdownRow[] {
+  targetClasses?: GenerusClass[] | null,
+): HierarchicalReportData {
   const {desaMap, kelompokMap} = getRegionLookup(desas, kelompoks);
-  const buckets = new Map<string, RegionBreakdownRow>();
+  const overallSummary = computeSummaryStats(attendances);
+  const overallClassBreakdown = buildClassBreakdown(attendances, targetClasses);
 
+  const byDesa = new Map<string, AttendanceReportRow[]>();
   for (const row of attendances) {
-    const key = groupBy === 'desa' ? row.desa_id : row.kelompok_id;
-    const label =
-      groupBy === 'desa'
-        ? `Desa ${desaMap.get(row.desa_id) ?? '-'}`
-        : `${kelompokMap.get(row.kelompok_id) ?? '-'} (Desa ${desaMap.get(row.desa_id) ?? '-'})`;
-
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = {
-        regionLabel: label,
-        total: 0,
-        hadir: 0,
-        izin: 0,
-        alfa: 0,
-        belumHadir: 0,
-        percentage: 0,
-      };
-      buckets.set(key, bucket);
-    }
-
-    bucket.total += 1;
-    if (row.status === 'hadir') bucket.hadir += 1;
-    else if (row.status === 'izin') bucket.izin += 1;
-    else if (row.status === 'alfa') bucket.alfa += 1;
-    else bucket.belumHadir += 1;
+    const arr = byDesa.get(row.desa_id) ?? [];
+    arr.push(row);
+    byDesa.set(row.desa_id, arr);
   }
 
-  const list = Array.from(buckets.values()).map((b) => ({
-    ...b,
-    percentage: b.total > 0 ? Math.round((b.hadir / b.total) * 100) : 0,
-  }));
+  const desaGroups: DesaReportGroup[] = Array.from(byDesa.entries())
+    .map(([desaId, desaRows]) => {
+      const desaName = desaMap.get(desaId) ?? '-';
+      const byKelompok = new Map<string, AttendanceReportRow[]>();
+      for (const row of desaRows) {
+        const arr = byKelompok.get(row.kelompok_id) ?? [];
+        arr.push(row);
+        byKelompok.set(row.kelompok_id, arr);
+      }
 
-  return list.sort((a, b) => a.regionLabel.localeCompare(b.regionLabel, 'id'));
+      const kelompokGroups: KelompokReportGroup[] = Array.from(byKelompok.entries())
+        .map(([kelompokId, kelRows]) => {
+          const sortedRows = [...kelRows].sort((a, b) =>
+            (a.generus?.full_name ?? '').localeCompare(b.generus?.full_name ?? '', 'id'),
+          );
+          return {
+            kelompokId,
+            kelompokName: kelompokMap.get(kelompokId) ?? '-',
+            desaId,
+            desaName,
+            summary: computeSummaryStats(sortedRows),
+            classBreakdown: buildClassBreakdown(sortedRows, targetClasses),
+            rows: sortedRows,
+          };
+        })
+        .sort((a, b) => a.kelompokName.localeCompare(b.kelompokName, 'id'));
+
+      return {
+        desaId,
+        desaName,
+        summary: computeSummaryStats(desaRows),
+        classBreakdown: buildClassBreakdown(desaRows, targetClasses),
+        kelompokGroups,
+      };
+    })
+    .sort((a, b) => a.desaName.localeCompare(b.desaName, 'id'));
+
+  return {
+    overallSummary,
+    overallClassBreakdown,
+    desaGroups,
+  };
 }
 
 export async function exportEventPDF(params: {
@@ -79,18 +183,202 @@ export async function exportEventPDF(params: {
   desas: Desa[];
   kelompoks: Kelompok[];
   viewerLabel?: string;
+  pageBreakPerKelompok?: boolean;
+  restrictToKelompokId?: string | null;
 }): Promise<void> {
-  const {event, attendances, logs, desas, kelompoks, viewerLabel} = params;
+  const {
+    event,
+    attendances,
+    logs,
+    desas,
+    kelompoks,
+    viewerLabel,
+    pageBreakPerKelompok = false,
+    restrictToKelompokId = null,
+  } = params;
+
   const {default: jsPDF} = await import('jspdf');
   const {default: autoTable} = await import('jspdf-autotable');
 
   const {desaMap, kelompokMap} = getRegionLookup(desas, kelompoks);
+  const isKelompokScopedView = Boolean(restrictToKelompokId);
+  const scopedAttendances = restrictToKelompokId
+    ? attendances.filter((a) => a.kelompok_id === restrictToKelompokId)
+    : attendances;
+  const scopedAttendanceIds = new Set(scopedAttendances.map((a) => a.id));
+  const scopedLogs = restrictToKelompokId
+    ? logs.filter((l) => scopedAttendanceIds.has(l.attendance_id))
+    : logs;
+
+  const {overallSummary, overallClassBreakdown, desaGroups} = buildHierarchicalReportData(
+    scopedAttendances,
+    desas,
+    kelompoks,
+    event.target_classes,
+  );
+
+  const restrictedKelompokObj = restrictToKelompokId
+    ? kelompoks.find((k) => k.id === restrictToKelompokId) ?? null
+    : null;
+  const restrictedKelompokName = restrictedKelompokObj?.name ?? kelompokMap.get(restrictToKelompokId ?? '') ?? 'Kelompok';
+  const restrictedDesaName = restrictedKelompokObj
+    ? desaMap.get(restrictedKelompokObj.desa_id) ?? '-'
+    : '-';
+
   const doc = new jsPDF({orientation: 'portrait', unit: 'mm', format: 'a4'});
 
+  const getFinalY = (fallback: number) =>
+    (doc as unknown as {lastAutoTable?: {finalY: number}}).lastAutoTable?.finalY ?? fallback;
+
+  const ensureSpace = (currentY: number, neededMm: number): number => {
+    if (currentY + neededMm > 274) {
+      doc.addPage();
+      return 16;
+    }
+    return currentY;
+  };
+
+  const renderSummaryAndClassTables = (
+    startY: number,
+    summary: AttendanceSummaryStats,
+    classRows: ClassBreakdownRow[],
+    sectionNote?: string,
+  ): number => {
+    let y = ensureSpace(startY, 44);
+
+    autoTable(doc, {
+      startY: y,
+      head: [['Total Target', 'Hadir', 'Izin', 'Alfa', '% Hadir', '% Izin', '% Alfa']],
+      body: [
+        [
+          String(summary.total),
+          String(summary.hadir),
+          String(summary.izin),
+          String(summary.alfa),
+          `${summary.pctHadir}%`,
+          `${summary.pctIzin}%`,
+          `${summary.pctAlfa}%`,
+        ],
+      ],
+      theme: 'grid',
+      headStyles: {fillColor: [6, 78, 59], textColor: 255, fontSize: 8, halign: 'center'},
+      bodyStyles: {fontSize: 9.5, fontStyle: 'bold', halign: 'center', textColor: [15, 23, 42]},
+      margin: {left: 14, right: 14},
+    });
+
+    y = getFinalY(y + 18) + 3;
+
+    if (summary.belumHadir > 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8);
+      doc.setTextColor(180, 83, 9);
+      doc.text(
+        sectionNote ??
+          `Catatan: ${summary.belumHadir} peserta masih berstatus Belum Hadir karena acara masih berlangsung.`,
+        14,
+        y + 2,
+      );
+      y += 6;
+    }
+
+    y = ensureSpace(y, 30);
+
+    autoTable(doc, {
+      startY: y,
+      head: [['Rincian Kelas', 'Target', 'Hadir', 'Izin', 'Alfa', '% Hadir', '% Izin', '% Alfa']],
+      body: classRows.map((c) => [
+        c.classLabel,
+        String(c.total),
+        String(c.hadir),
+        String(c.izin),
+        String(c.alfa),
+        `${c.pctHadir}%`,
+        `${c.pctIzin}%`,
+        `${c.pctAlfa}%`,
+      ]),
+      theme: 'striped',
+      headStyles: {fillColor: [30, 41, 59], textColor: 255, fontSize: 8},
+      bodyStyles: {fontSize: 8.2, textColor: [15, 23, 42]},
+      columnStyles: {
+        0: {halign: 'left'},
+        1: {halign: 'center'},
+        2: {halign: 'center'},
+        3: {halign: 'center'},
+        4: {halign: 'center'},
+        5: {halign: 'center', fontStyle: 'bold'},
+        6: {halign: 'center'},
+        7: {halign: 'center'},
+      },
+      didParseCell: (data) => {
+        if (data.section === 'head') {
+          data.cell.styles.halign = data.column.index === 0 ? 'left' : 'center';
+        }
+      },
+      margin: {left: 14, right: 14},
+    });
+
+    return getFinalY(y + 24);
+  };
+
+  const renderAttendeeTable = (startY: number, rows: AttendanceReportRow[]): number => {
+    const y = ensureSpace(startY, 26);
+
+    autoTable(doc, {
+      startY: y,
+      head: [['No', 'Nama Generus', 'L/P', 'Kelas', 'Status', 'Pencatat Terakhir']],
+      body: rows.map((row, idx) => [
+        String(idx + 1),
+        row.generus?.full_name ?? 'Generus',
+        row.generus?.gender ?? '-',
+        row.generus?.class_level ? CLASS_LABELS[row.generus.class_level] : '-',
+        ATTENDANCE_STATUS_LABELS[row.status],
+        row.updated_by_name ? `${row.updated_by_name} (${row.updated_by_role ?? '-'})` : '-',
+      ]),
+      theme: 'grid',
+      headStyles: {fillColor: [6, 78, 59], textColor: 255, fontSize: 8},
+      bodyStyles: {fontSize: 8, textColor: [15, 23, 42]},
+      columnStyles: {
+        0: {halign: 'center', cellWidth: 10},
+        2: {halign: 'center', cellWidth: 11},
+        3: {cellWidth: 25},
+        4: {cellWidth: 24},
+      },
+      margin: {left: 14, right: 14},
+    });
+
+    return getFinalY(y + 24);
+  };
+
+  const renderKelompokSection = (
+    startY: number,
+    kel: KelompokReportGroup,
+    isFirstInSection: boolean,
+  ): number => {
+    let y = startY;
+    if (pageBreakPerKelompok && !isFirstInSection) {
+      doc.addPage();
+      y = 16;
+    } else {
+      y = ensureSpace(y, 68);
+    }
+
+    doc.setFillColor(241, 245, 249);
+    doc.rect(14, y, 182, 8, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(6, 78, 59);
+    doc.text(`Kelompok ${kel.kelompokName} — Desa ${kel.desaName}`, 17, y + 5.5);
+
+    y = renderSummaryAndClassTables(y + 11, kel.summary, kel.classBreakdown);
+    y = renderAttendeeTable(y + 5, kel.rows);
+
+    return y + 8;
+  };
+
   // Kop Laporan
-  doc.setFillColor(6, 78, 59); // #064E3B
+  doc.setFillColor(6, 78, 59);
   doc.rect(0, 0, 210, 26, 'F');
-  doc.setFillColor(217, 119, 6); // #D97706
+  doc.setFillColor(217, 119, 6);
   doc.rect(0, 26, 210, 1.5, 'F');
 
   doc.setTextColor(167, 243, 208);
@@ -109,145 +397,167 @@ export async function exportEventPDF(params: {
   doc.text(event.title, 14, 37);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.setTextColor(71, 85, 105);
 
   const scopeText = getEventScopeLabel(event, desaMap, kelompokMap);
+  const classScopeText = formatTargetClassesLabel(event.target_classes);
   const statusText = event.status === 'open' ? 'Berlangsung' : 'Ditutup';
   const printedAt = new Date().toLocaleString('id-ID');
 
-  doc.text(`Cakupan Acara : ${scopeText}`, 14, 44);
-  doc.text(`Tanggal Acara : ${event.event_date}   |   Status: ${statusText}`, 14, 49.5);
+  doc.text(`Tingkatan & Cakupan : ${scopeText}`, 14, 44);
+  doc.text(`Target Kelas        : ${classScopeText}   |   Tanggal: ${event.event_date}   |   Status: ${statusText}`, 14, 49.5);
   doc.text(
-    `Penyelenggara : ${event.created_by_name}${event.closed_by_name ? `   |   Ditutup oleh: ${event.closed_by_name}` : ''}`,
+    `Penyelenggara       : ${event.created_by_name}${event.closed_by_name ? `   |   Ditutup oleh: ${event.closed_by_name}` : ''}`,
     14,
     55,
   );
-  if (viewerLabel) {
-    doc.text(`Dicetak oleh  : ${viewerLabel} (${printedAt})`, 14, 60.5);
-  } else {
-    doc.text(`Waktu Cetak   : ${printedAt}`, 14, 60.5);
+  doc.text(
+    viewerLabel
+      ? `Dicetak oleh        : ${viewerLabel} (${printedAt})`
+      : `Waktu Cetak         : ${printedAt}`,
+    14,
+    60.5,
+  );
+
+  let cursorY = 66;
+  if (isKelompokScopedView && event.level !== 'kelompok') {
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(6, 78, 59);
+    doc.text(
+      `Cakupan Laporan     : Khusus Kelompok ${restrictedKelompokName} (Desa ${restrictedDesaName})`,
+      14,
+      65.5,
+    );
+    cursorY = 72;
   }
 
-  // Summary Stats
-  const total = attendances.length;
-  const hadir = attendances.filter((a) => a.status === 'hadir').length;
-  const izin = attendances.filter((a) => a.status === 'izin').length;
-  const alfa = attendances.filter((a) => a.status === 'alfa').length;
-  const belumHadir = attendances.filter((a) => a.status === 'belum_hadir').length;
-  const pct = total > 0 ? Math.round((hadir / total) * 100) : 0;
-
-  autoTable(doc, {
-    startY: 66,
-    head: [['Total Target', 'Hadir', 'Izin', 'Alfa', 'Belum Hadir', 'Persentase Hadir']],
-    body: [[String(total), String(hadir), String(izin), String(alfa), String(belumHadir), `${pct}%`]],
-    theme: 'grid',
-    headStyles: {fillColor: [6, 78, 59], textColor: 255, fontSize: 8.5, halign: 'center'},
-    bodyStyles: {fontSize: 10, fontStyle: 'bold', halign: 'center', textColor: [15, 23, 42]},
-    margin: {left: 14, right: 14},
-  });
-
-  // Region Breakdown Table
-  const breakdownRows = buildRegionBreakdown(
-    attendances,
-    desas,
-    kelompoks,
-    event.level === 'daerah' ? 'desa' : 'kelompok',
-  );
-
-  const afterSummaryY = (doc as unknown as {lastAutoTable?: {finalY: number}}).lastAutoTable?.finalY ?? 86;
-
+  // Overall Summary & Class Breakdown (Level-appropriate heading)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(
-    event.level === 'daerah' ? 'Rekapitulasi per Desa' : 'Rekapitulasi per Kelompok',
-    14,
-    afterSummaryY + 9,
+  const overallTitle = isKelompokScopedView
+    ? `Ringkasan Kehadiran Kelompok ${restrictedKelompokName} (Desa ${restrictedDesaName})`
+    : event.level === 'daerah'
+      ? 'Ringkasan Keseluruhan Daerah'
+      : event.level === 'desa'
+        ? `Ringkasan Keseluruhan Desa ${desaMap.get(event.desa_id ?? '') ?? ''}`
+        : `Ringkasan Kehadiran ${kelompokMap.get(event.kelompok_id ?? '') ?? 'Kelompok'}`;
+  doc.text(overallTitle, 14, cursorY);
+
+  cursorY = renderSummaryAndClassTables(
+    cursorY + 3.5,
+    overallSummary,
+    overallClassBreakdown,
   );
 
-  autoTable(doc, {
-    startY: afterSummaryY + 12,
-    head: [['Wilayah', 'Target', 'Hadir', 'Izin', 'Alfa', 'Belum', '% Hadir']],
-    body: breakdownRows.map((b) => [
-      b.regionLabel,
-      String(b.total),
-      String(b.hadir),
-      String(b.izin),
-      String(b.alfa),
-      String(b.belumHadir),
-      `${b.percentage}%`,
-    ]),
-    theme: 'striped',
-    headStyles: {fillColor: [30, 41, 59], textColor: 255, fontSize: 8.5},
-    bodyStyles: {fontSize: 8.5, textColor: [15, 23, 42]},
-    columnStyles: {
-      1: {halign: 'right'},
-      2: {halign: 'right'},
-      3: {halign: 'right'},
-      4: {halign: 'right'},
-      5: {halign: 'right'},
-      6: {halign: 'right', fontStyle: 'bold'},
-    },
-    margin: {left: 14, right: 14},
-  });
+  // Level-Specific Body
+  if (isKelompokScopedView || event.level === 'kelompok') {
+    cursorY = ensureSpace(cursorY + 8, 28);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      isKelompokScopedView
+        ? `Daftar Kehadiran Generus — Kelompok ${restrictedKelompokName}`
+        : 'Daftar Kehadiran Generus',
+      14,
+      cursorY,
+    );
 
-  // Individual Attendance List
-  const afterBreakdownY =
-    (doc as unknown as {lastAutoTable?: {finalY: number}}).lastAutoTable?.finalY ?? 120;
+    const sortedAll = [...scopedAttendances].sort((a, b) =>
+      (a.generus?.full_name ?? '').localeCompare(b.generus?.full_name ?? '', 'id'),
+    );
+    cursorY = renderAttendeeTable(cursorY + 3.5, sortedAll);
+  } else if (event.level === 'desa') {
+    const allKelompoks = desaGroups.flatMap((d) => d.kelompokGroups);
+    cursorY += 8;
+    allKelompoks.forEach((kel, idx) => {
+      cursorY = renderKelompokSection(cursorY, kel, idx === 0);
+    });
+  } else {
+    // Daerah: Quick Comparison Table across Desas first, then dedicated section per Desa -> per Kelompok
+    if (desaGroups.length > 1) {
+      cursorY = ensureSpace(cursorY + 8, 34);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('Perbandingan Kehadiran per Desa', 14, cursorY);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text('Daftar Kehadiran Generus', 14, afterBreakdownY + 9);
+      autoTable(doc, {
+        startY: cursorY + 3.5,
+        head: [['Desa', 'Target', 'Hadir', 'Izin', 'Alfa', '% Hadir', '% Izin', '% Alfa']],
+        body: desaGroups.map((d) => [
+          `Desa ${d.desaName}`,
+          String(d.summary.total),
+          String(d.summary.hadir),
+          String(d.summary.izin),
+          String(d.summary.alfa),
+          `${d.summary.pctHadir}%`,
+          `${d.summary.pctIzin}%`,
+          `${d.summary.pctAlfa}%`,
+        ]),
+        theme: 'striped',
+        headStyles: {fillColor: [6, 78, 59], textColor: 255, fontSize: 8},
+        bodyStyles: {fontSize: 8.5, textColor: [15, 23, 42]},
+        columnStyles: {
+          0: {halign: 'left'},
+          1: {halign: 'center'},
+          2: {halign: 'center'},
+          3: {halign: 'center'},
+          4: {halign: 'center'},
+          5: {halign: 'center', fontStyle: 'bold'},
+          6: {halign: 'center'},
+          7: {halign: 'center'},
+        },
+        didParseCell: (data) => {
+          if (data.section === 'head') {
+            data.cell.styles.halign = data.column.index === 0 ? 'left' : 'center';
+          }
+        },
+        margin: {left: 14, right: 14},
+      });
+      cursorY = getFinalY(cursorY + 28);
+    }
 
-  const sortedAttendees = [...attendances].sort((a, b) => {
-    const dA = desaMap.get(a.desa_id) ?? '';
-    const dB = desaMap.get(b.desa_id) ?? '';
-    if (dA !== dB) return dA.localeCompare(dB, 'id');
-    const kA = kelompokMap.get(a.kelompok_id) ?? '';
-    const kB = kelompokMap.get(b.kelompok_id) ?? '';
-    if (kA !== kB) return kA.localeCompare(kB, 'id');
-    return (a.generus?.full_name ?? '').localeCompare(b.generus?.full_name ?? '', 'id');
-  });
+    desaGroups.forEach((desaGroup) => {
+      // Each Desa starts cleanly on a new page (just like a per-Desa report bundle)
+      doc.addPage();
+      let y = 16;
 
-  autoTable(doc, {
-    startY: afterBreakdownY + 12,
-    head: [['No', 'Nama Generus', 'L/P', 'Kelompok', 'Desa', 'Status', 'Pencatat Terakhir']],
-    body: sortedAttendees.map((row, idx) => [
-      String(idx + 1),
-      row.generus?.full_name ?? 'Generus',
-      row.generus?.gender ?? '-',
-      kelompokMap.get(row.kelompok_id) ?? '-',
-      desaMap.get(row.desa_id) ?? '-',
-      ATTENDANCE_STATUS_LABELS[row.status],
-      row.updated_by_name
-        ? `${row.updated_by_name} (${row.updated_by_role ?? '-'})`
-        : '-',
-    ]),
-    theme: 'grid',
-    headStyles: {fillColor: [6, 78, 59], textColor: 255, fontSize: 8},
-    bodyStyles: {fontSize: 8, textColor: [15, 23, 42]},
-    columnStyles: {
-      0: {halign: 'center', cellWidth: 10},
-      2: {halign: 'center', cellWidth: 10},
-    },
-    margin: {left: 14, right: 14},
-  });
+      doc.setFillColor(6, 78, 59);
+      doc.rect(14, y, 182, 10, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(255, 255, 255);
+      doc.text(`RINCIAN DESA ${desaGroup.desaName.toUpperCase()}`, 18, y + 6.8);
+
+      y = renderSummaryAndClassTables(
+        y + 13,
+        desaGroup.summary,
+        desaGroup.classBreakdown,
+      );
+
+      y += 7;
+      desaGroup.kelompokGroups.forEach((kel, kIdx) => {
+        y = renderKelompokSection(y, kel, kIdx === 0);
+      });
+
+      cursorY = y;
+    });
+  }
 
   // Audit Corrections Summary if any corrections exist
-  const correctionLogs = logs.filter((l) => l.action_type === 'correction');
+  const correctionLogs = scopedLogs.filter((l) => l.action_type === 'correction');
   if (correctionLogs.length > 0) {
-    const afterListY =
-      (doc as unknown as {lastAutoTable?: {finalY: number}}).lastAutoTable?.finalY ?? 180;
-
+    cursorY = ensureSpace(cursorY + 8, 34);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(15, 23, 42);
-    doc.text('Catatan Koreksi Pasca-Penutupan Acara', 14, afterListY + 9);
+    doc.text('Catatan Koreksi & Pembatalan Kehadiran', 14, cursorY);
 
     autoTable(doc, {
-      startY: afterListY + 12,
+      startY: cursorY + 3.5,
       head: [['Waktu', 'Nama Generus', 'Perubahan', 'Pelaku', 'Alasan']],
       body: correctionLogs.map((l) => [
         new Date(l.created_at).toLocaleString('id-ID'),
@@ -267,6 +577,7 @@ export async function exportEventPDF(params: {
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
     doc.text(`Halaman ${i} dari ${pageCount}`, 196, 290, {align: 'right'});
@@ -277,5 +588,14 @@ export async function exportEventPDF(params: {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'acara';
-  doc.save(`rekap-${safeTitle}-${event.event_date}.pdf`);
+  const safeKelompokSuffix =
+    isKelompokScopedView && restrictedKelompokName
+      ? `-${
+          restrictedKelompokName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '') || 'kelompok'
+        }`
+      : '';
+  doc.save(`rekap-${safeTitle}${safeKelompokSuffix}-${event.event_date}.pdf`);
 }

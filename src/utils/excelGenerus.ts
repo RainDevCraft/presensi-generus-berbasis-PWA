@@ -1,18 +1,39 @@
-import type {Desa, Kelompok, Profile} from '../types/database';
+import type {Desa, Generus, GenerusClass, Kelompok, Profile} from '../types/database';
 
 export interface ParsedGenerusRow {
   rowNumber: number;
   fullName: string;
   gender: 'L' | 'P';
+  classLevel: GenerusClass;
   desaId: string;
   desaName: string;
   kelompokId: string;
   kelompokName: string;
 }
 
+export interface ImportDuplicateRow {
+  rowNumber: number;
+  rawName: string;
+  reason: string;
+  row: ParsedGenerusRow;
+}
+
 export interface ImportValidationResult {
   validRows: ParsedGenerusRow[];
+  duplicates: ImportDuplicateRow[];
   errors: {rowNumber: number; rawName: string; reason: string}[];
+}
+
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_IMPORT_ROWS = 5000;
+
+export function buildGenerusUniqueKey(
+  fullName: string,
+  gender: 'L' | 'P',
+  kelompokId: string,
+): string {
+  const normalized = fullName.trim().replace(/\s+/g, ' ').toLowerCase();
+  return `${normalized}::${gender}::${kelompokId}`;
 }
 
 export async function downloadGenerusExcelTemplate(
@@ -20,7 +41,9 @@ export async function downloadGenerusExcelTemplate(
   kelompoks: Kelompok[],
   profile: Profile,
 ): Promise<void> {
-  const XLSX = await import('xlsx');
+  const {default: writeXlsxFile} = await import('write-excel-file/browser');
+  type SheetData = import('write-excel-file/browser').SheetData;
+
   const scopedDesas =
     profile.role === 'super_admin' || profile.role === 'admin_daerah'
       ? desas
@@ -37,38 +60,72 @@ export async function downloadGenerusExcelTemplate(
   const sampleDesa =
     scopedDesas.find((d) => d.id === sampleKelompok?.desa_id) ?? scopedDesas[0];
 
-  const templateRows = [
-    {
-      'Nama Lengkap': 'Contoh: Ahmad Fauzi',
-      'Jenis Kelamin (L/P)': 'L',
-      Desa: sampleDesa?.name ?? 'Jaten',
-      Kelompok: sampleKelompok?.name ?? 'Bulu Utara',
-    },
-    {
-      'Nama Lengkap': 'Contoh: Siti Aisyah',
-      'Jenis Kelamin (L/P)': 'P',
-      Desa: sampleDesa?.name ?? 'Jaten',
-      Kelompok: sampleKelompok?.name ?? 'Bulu Utara',
-    },
+  const headerCell = (value: string) => ({
+    value,
+    fontWeight: 'bold' as const,
+  });
+
+  const templateData: SheetData = [
+    [
+      headerCell('Nama Lengkap'),
+      headerCell('Jenis Kelamin (L/P)'),
+      headerCell('Kelas (Pra-Remaja / Remaja / Muda-Mudi)'),
+      headerCell('Desa'),
+      headerCell('Kelompok'),
+    ],
+    [
+      {value: 'Contoh: Ahmad Fauzi', type: String},
+      {value: 'L', type: String},
+      {value: 'Remaja', type: String},
+      {value: sampleDesa?.name ?? 'Jaten', type: String},
+      {value: sampleKelompok?.name ?? 'Bulu Utara', type: String},
+    ],
+    [
+      {value: 'Contoh: Siti Aisyah', type: String},
+      {value: 'P', type: String},
+      {value: 'Muda-Mudi', type: String},
+      {value: sampleDesa?.name ?? 'Jaten', type: String},
+      {value: sampleKelompok?.name ?? 'Bulu Utara', type: String},
+    ],
   ];
 
-  const wb = XLSX.utils.book_new();
-  const wsTemplate = XLSX.utils.json_to_sheet(templateRows);
-  wsTemplate['!cols'] = [{wch: 30}, {wch: 22}, {wch: 20}, {wch: 24}];
-  XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template Generus');
-
   const desaMap = new Map(desas.map((d) => [d.id, d.name]));
-  const refRows = scopedKelompoks.map((k) => ({
-    Desa: desaMap.get(k.desa_id) ?? '-',
-    Kelompok: k.name,
-  }));
-  const wsRef = XLSX.utils.json_to_sheet(
-    refRows.length > 0 ? refRows : [{Desa: 'Belum ada kelompok', Kelompok: '-'}],
-  );
-  wsRef['!cols'] = [{wch: 22}, {wch: 28}];
-  XLSX.utils.book_append_sheet(wb, wsRef, 'Referensi Wilayah');
+  const refDataRows: SheetData =
+    scopedKelompoks.length > 0
+      ? scopedKelompoks.map((k) => [
+          {value: desaMap.get(k.desa_id) ?? '-', type: String},
+          {value: k.name, type: String},
+          {value: 'Pra-Remaja | Remaja | Muda-Mudi', type: String},
+        ])
+      : [
+          [
+            {value: 'Belum ada kelompok', type: String},
+            {value: '-', type: String},
+            {value: 'Pra-Remaja | Remaja | Muda-Mudi', type: String},
+          ],
+        ];
 
-  XLSX.writeFile(wb, 'template-import-generus.xlsx');
+  const refData: SheetData = [
+    [
+      headerCell('Desa'),
+      headerCell('Kelompok'),
+      headerCell('Pilihan Kelas Valid'),
+    ],
+    ...refDataRows,
+  ];
+
+  await writeXlsxFile([
+    {
+      sheet: 'Template Generus',
+      data: templateData,
+      columns: [{width: 30}, {width: 22}, {width: 38}, {width: 22}, {width: 26}],
+    },
+    {
+      sheet: 'Referensi Wilayah',
+      data: refData,
+      columns: [{width: 24}, {width: 28}, {width: 36}],
+    },
+  ]).toFile('template-import-generus.xlsx');
 }
 
 function normalizeText(value: unknown): string {
@@ -88,55 +145,213 @@ function parseGender(raw: unknown): 'L' | 'P' | null {
   return null;
 }
 
+function parseClassLevel(raw: unknown): GenerusClass | 'EMPTY' | null {
+  const val = normalizeText(raw).toLowerCase().replace(/[\s_-]+/g, '');
+  if (!val) return 'EMPTY';
+  if (val === 'praremaja' || val === 'pra') return 'pra_remaja';
+  if (val === 'remaja') return 'remaja';
+  if (val === 'mudamudi' || val === 'mm') return 'muda_mudi';
+  return null;
+}
+
+function detectCsvDelimiter(headerLine: string): string {
+  let commas = 0;
+  let semicolons = 0;
+  let inQuotes = false;
+  for (let i = 0; i < headerLine.length; i += 1) {
+    const ch = headerLine[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (!inQuotes) {
+      if (ch === ',') commas += 1;
+      else if (ch === ';') semicolons += 1;
+    }
+  }
+  return semicolons > commas ? ';' : ',';
+}
+
+function parseCsvMatrix(text: string): string[][] {
+  const cleanText = text.replace(/^\uFEFF/, '');
+  const firstNewline = cleanText.search(/\r?\n/);
+  const firstLine = firstNewline === -1 ? cleanText : cleanText.slice(0, firstNewline);
+  const delimiter = detectCsvDelimiter(firstLine);
+
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentField = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleanText.length; i += 1) {
+    const ch = cleanText[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (cleanText[i + 1] === '"') {
+          currentField += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentField += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      currentRow.push(currentField);
+      currentField = '';
+    } else if (ch === '\r') {
+      if (cleanText[i + 1] === '\n') {
+        i += 1;
+      }
+      currentRow.push(currentField);
+      rows.push(currentRow);
+      currentRow = [];
+      currentField = '';
+    } else if (ch === '\n') {
+      currentRow.push(currentField);
+      rows.push(currentRow);
+      currentRow = [];
+      currentField = '';
+    } else {
+      currentField += ch;
+    }
+  }
+
+  if (currentField.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentField);
+    rows.push(currentRow);
+  }
+
+  return rows;
+}
+
 export async function parseAndValidateGenerusExcel(
   file: File,
   desas: Desa[],
   kelompoks: Kelompok[],
   profile: Profile,
+  existingGenerus: Pick<Generus, 'full_name' | 'gender' | 'kelompok_id'>[] = [],
 ): Promise<ImportValidationResult> {
-  const XLSX = await import('xlsx');
-  const buffer = await file.arrayBuffer();
-  const wb = XLSX.read(buffer, {type: 'array'});
-  const firstSheetName = wb.SheetNames[0];
-  if (!firstSheetName) {
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
     return {
       validRows: [],
-      errors: [{rowNumber: 1, rawName: '-', reason: 'File Excel kosong atau tidak memiliki sheet.'}],
+      duplicates: [],
+      errors: [
+        {
+          rowNumber: 1,
+          rawName: '-',
+          reason: 'Ukuran file melebihi batas maksimal 5 MB.',
+        },
+      ],
     };
   }
 
-  const sheet = wb.Sheets[firstSheetName];
-  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {defval: ''});
-
-  if (rawRows.length === 0) {
+  const lowerName = file.name.toLowerCase();
+  if (lowerName.endsWith('.xls')) {
     return {
       validRows: [],
+      duplicates: [],
+      errors: [
+        {
+          rowNumber: 1,
+          rawName: '-',
+          reason:
+            'Format .xls versi lama tidak didukung demi keamanan. Silakan simpan ulang sebagai .xlsx atau .csv.',
+        },
+      ],
+    };
+  }
+
+  let matrix: unknown[][];
+  if (lowerName.endsWith('.csv')) {
+    const csvText = await file.text();
+    matrix = parseCsvMatrix(csvText);
+  } else if (lowerName.endsWith('.xlsx')) {
+    const {readSheet} = await import('read-excel-file/browser');
+    matrix = await readSheet(file);
+  } else {
+    return {
+      validRows: [],
+      duplicates: [],
+      errors: [
+        {
+          rowNumber: 1,
+          rawName: '-',
+          reason: 'Format file harus .xlsx atau .csv.',
+        },
+      ],
+    };
+  }
+
+  if (matrix.length === 0) {
+    return {
+      validRows: [],
+      duplicates: [],
+      errors: [{rowNumber: 1, rawName: '-', reason: 'File Excel/CSV kosong.'}],
+    };
+  }
+
+  const headers = matrix[0].map((cell) => normalizeText(cell).toLowerCase());
+  const dataRows = matrix.slice(1);
+
+  if (dataRows.length === 0) {
+    return {
+      validRows: [],
+      duplicates: [],
       errors: [{rowNumber: 2, rawName: '-', reason: 'Tidak ada baris data pada sheet pertama.'}],
     };
   }
+
+  if (dataRows.length > MAX_IMPORT_ROWS) {
+    return {
+      validRows: [],
+      duplicates: [],
+      errors: [
+        {
+          rowNumber: 1,
+          rawName: '-',
+          reason: `Jumlah baris melebihi batas maksimal ${MAX_IMPORT_ROWS} baris per file.`,
+        },
+      ],
+    };
+  }
+
+  const findColumnIndex = (candidates: string[]): number =>
+    headers.findIndex((h) => candidates.some((c) => h.includes(c)));
+
+  const nameColIdx = findColumnIndex(['nama']);
+  const genderColIdx = findColumnIndex(['kelamin', 'gender', 'l/p']);
+  const classColIdx = findColumnIndex(['kelas', 'class', 'jenjang']);
+  const desaColIdx = findColumnIndex(['desa']);
+  const kelompokColIdx = findColumnIndex(['kelompok']);
 
   const desaByLower = new Map(desas.map((d) => [d.name.toLowerCase().trim(), d]));
   const kelompokByKey = new Map(
     kelompoks.map((k) => [`${k.desa_id}::${k.name.toLowerCase().trim()}`, k]),
   );
 
+  const existingKeys = new Set(
+    existingGenerus.map((g) => buildGenerusUniqueKey(g.full_name, g.gender, g.kelompok_id)),
+  );
+  const seenInFile = new Set<string>();
+
   const validRows: ParsedGenerusRow[] = [];
+  const duplicates: ImportDuplicateRow[] = [];
   const errors: {rowNumber: number; rawName: string; reason: string}[] = [];
 
-  rawRows.forEach((row, index) => {
+  dataRows.forEach((row, index) => {
     const rowNumber = index + 2;
-    const keys = Object.keys(row);
-    const findCol = (candidates: string[]) => {
-      const matchedKey = keys.find((k) =>
-        candidates.some((c) => k.toLowerCase().trim().includes(c)),
-      );
-      return matchedKey ? row[matchedKey] : '';
-    };
+    const getCell = (colIdx: number) => (colIdx >= 0 ? row[colIdx] : '');
 
-    const fullName = normalizeText(findCol(['nama']));
-    const genderRaw = findCol(['kelamin', 'gender', 'l/p']);
-    const desaRaw = normalizeText(findCol(['desa']));
-    const kelompokRaw = normalizeText(findCol(['kelompok']));
+    const fullName = normalizeText(getCell(nameColIdx));
+    const genderRaw = getCell(genderColIdx);
+    const classRaw = getCell(classColIdx);
+    const desaRaw = normalizeText(getCell(desaColIdx));
+    const kelompokRaw = normalizeText(getCell(kelompokColIdx));
 
     if (!fullName && !desaRaw && !kelompokRaw) {
       return;
@@ -160,6 +375,17 @@ export async function parseAndValidateGenerusExcel(
       });
       return;
     }
+
+    const parsedClass = parseClassLevel(classRaw);
+    if (parsedClass === null) {
+      errors.push({
+        rowNumber,
+        rawName: fullName,
+        reason: 'Kelas tidak valid. Isi dengan: Pra-Remaja, Remaja, atau Muda-Mudi.',
+      });
+      return;
+    }
+    const classLevel: GenerusClass = parsedClass === 'EMPTY' ? 'muda_mudi' : parsedClass;
 
     const desa = desaByLower.get(desaRaw.toLowerCase());
     if (!desa) {
@@ -199,16 +425,41 @@ export async function parseAndValidateGenerusExcel(
       return;
     }
 
-    validRows.push({
+    const parsedRow: ParsedGenerusRow = {
       rowNumber,
       fullName,
       gender,
+      classLevel,
       desaId: desa.id,
       desaName: desa.name,
       kelompokId: kelompok.id,
       kelompokName: kelompok.name,
-    });
+    };
+
+    const uniqueKey = buildGenerusUniqueKey(fullName, gender, kelompok.id);
+    if (existingKeys.has(uniqueKey)) {
+      duplicates.push({
+        rowNumber,
+        rawName: fullName,
+        reason: `Sudah terdaftar di ${kelompok.name}, Desa ${desa.name}.`,
+        row: parsedRow,
+      });
+      return;
+    }
+
+    if (seenInFile.has(uniqueKey)) {
+      duplicates.push({
+        rowNumber,
+        rawName: fullName,
+        reason: `Baris ganda di dalam file Excel yang sama.`,
+        row: parsedRow,
+      });
+      return;
+    }
+
+    seenInFile.add(uniqueKey);
+    validRows.push(parsedRow);
   });
 
-  return {validRows, errors};
+  return {validRows, duplicates, errors};
 }
